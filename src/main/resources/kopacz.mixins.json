@@ -1,0 +1,2 @@
+{ "required": true, "package": "pl.kopacz.mixin", "compatibilityLevel": "JAVA_21",
+  "client": ["GameModeMixin"], "injectors": { "defaultRequire": 1 } }
