@@ -59,6 +59,7 @@ public class KopaczScreen extends Screen {
         });
         button(left, 210, 200, "Trzymany przedmiot -> różdżka", Kopacz::setWand);
         button(right, 218, 200, "START / STOP", () -> { onClose(); Miner.toggle(); });
+        toggle(left, 228, "Chodzenie do bloków", () -> c.autoWalk, v -> c.autoWalk = v);
         refresh();
     }
 

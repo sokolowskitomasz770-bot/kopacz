@@ -13,11 +13,16 @@ import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
+import java.util.*;
 
 public class Miner {
     public static boolean running;
     public static BlockPos target, pos1, pos2;
-    private static int wait;
+    private static int wait, stuck;
+    private static BlockPos goal;
+    private static double bestDist;
+    private static boolean walking;
+    private static final Set<BlockPos> skipped = new HashSet<>();
 
     public static void msg(String s) {
         LocalPlayer p = Minecraft.getInstance().player;
@@ -30,6 +35,8 @@ public class Miner {
         if (!c.allBlocks && c.blocks.isEmpty()) { msg("Wybierz bloki w GUI (U)"); return; }
         if (c.onlyArea && (pos1 == null || pos2 == null)) { msg("Zaznacz obszar różdżką"); return; }
         running = true;
+        goal = null;
+        skipped.clear();
         msg("Start");
     }
 
@@ -37,6 +44,7 @@ public class Miner {
         running = false;
         target = null;
         Minecraft mc = Minecraft.getInstance();
+        release(mc);
         if (mc.gameMode != null) mc.gameMode.stopDestroyBlock();
         msg(why);
     }
@@ -44,7 +52,7 @@ public class Miner {
     public static void tick(Minecraft mc) {
         LocalPlayer p = mc.player;
         if (p == null || mc.level == null || mc.gameMode == null) {
-            running = false; target = null; pos1 = null; pos2 = null;
+            release(mc); running = false; target = null; pos1 = null; pos2 = null;
             return;
         }
         if (!running) return;
@@ -59,8 +67,14 @@ public class Miner {
             target = null;
             if (had && c.delay > 0) { wait = c.delay; return; }
             target = find(mc);
-            if (target == null) return;
+            if (target == null) {
+                if (Config.INSTANCE.autoWalk) walk(mc);
+                else release(mc);
+                return;
+            }
         }
+        release(mc);
+        goal = null;
 
         BlockState state = mc.level.getBlockState(target);
         if (c.autoTool) pickTool(p, state);
@@ -79,18 +93,88 @@ public class Miner {
                 ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, mc.player));
     }
 
+    private static void release(Minecraft mc) {
+        if (!walking) return;
+        walking = false;
+        mc.options.keyUp.setDown(false);
+        mc.options.keyJump.setDown(false);
+    }
+
+    // proste chodzenie w linii prostej: skacze na 1 blok, nie wchodzi w przepasc ani lawe
+    private static void walk(Minecraft mc) {
+        LocalPlayer p = mc.player;
+        if (goal == null || !wanted(mc, goal)) {
+            goal = nearest(mc);
+            stuck = 0;
+            bestDist = Double.MAX_VALUE;
+            if (goal == null) {
+                release(mc);
+                stop("Brak bloków, do których da się dojść - stop");
+                return;
+            }
+        }
+        double dx = goal.getX() + 0.5 - p.getX(), dz = goal.getZ() + 0.5 - p.getZ();
+        double dist = Math.sqrt(dx * dx + dz * dz);
+        if (dist < bestDist - 0.3) { bestDist = dist; stuck = 0; } else stuck++;
+
+        BlockPos ahead = BlockPos.containing(p.getX() + dx / Math.max(dist, 0.01),
+                p.getY(), p.getZ() + dz / Math.max(dist, 0.01));
+        if (stuck > 60 || dist < 0.7 || !safe(mc, ahead)) {
+            skipped.add(goal);
+            goal = null;
+            release(mc);
+            return;
+        }
+        p.setYRot((float) Math.toDegrees(Math.atan2(dz, dx)) - 90f);
+        p.setXRot(20f);
+        walking = true;
+        mc.options.keyUp.setDown(true);
+        mc.options.keyJump.setDown(p.horizontalCollision && p.onGround());
+    }
+
+    private static boolean safe(Minecraft mc, BlockPos feet) {
+        for (int i = 1; i >= -3; i--) {
+            BlockPos b = feet.above(i);
+            if (mc.level.getFluidState(b).is(FluidTags.LAVA)) return false;
+            if (i <= 0 && !mc.level.getBlockState(b).getCollisionShape(mc.level, b).isEmpty()) return true;
+        }
+        return false;
+    }
+
+    private static BlockPos nearest(Minecraft mc) {
+        Config c = Config.INSTANCE;
+        BlockPos me = mc.player.blockPosition();
+        BlockPos from = me.offset(-24, -3, -24), to = me.offset(24, 5, 24);
+        BlockPos best = null;
+        double bestScore = Double.MAX_VALUE;
+        for (BlockPos b : BlockPos.betweenClosed(from, to)) {
+            if (c.onlyArea && !inArea(b)) continue;
+            double score = b.distSqr(me);
+            if (score < bestScore && !skipped.contains(b) && wanted(mc, b)) {
+                best = b.immutable();
+                bestScore = score;
+            }
+        }
+        return best;
+    }
+
     private static boolean valid(Minecraft mc, BlockPos pos) {
+        if (!wanted(mc, pos)) return false;
+        if (mc.player.getEyePosition().distanceTo(Vec3.atCenterOf(pos)) > mc.player.blockInteractionRange()) return false;
+        return !Config.INSTANCE.onlyVisible || hit(mc, pos).getBlockPos().equals(pos);
+    }
+
+    private static boolean wanted(Minecraft mc, BlockPos pos) {
         Config c = Config.INSTANCE;
         BlockState s = mc.level.getBlockState(pos);
         if (s.isAir() || s.getShape(mc.level, pos).isEmpty() || s.getDestroySpeed(mc.level, pos) < 0) return false;
         if (!c.allBlocks && !c.blocks.contains(BuiltInRegistries.BLOCK.getKey(s.getBlock()).toString())) return false;
         if (c.onlyArea && !inArea(pos)) return false;
         if (c.noUnderFeet && pos.getY() < mc.player.blockPosition().getY()) return false;
-        if (mc.player.getEyePosition().distanceTo(Vec3.atCenterOf(pos)) > mc.player.blockInteractionRange()) return false;
         if (c.avoidLava)
             for (Direction d : Direction.values())
                 if (mc.level.getFluidState(pos.relative(d)).is(FluidTags.LAVA)) return false;
-        return !c.onlyVisible || hit(mc, pos).getBlockPos().equals(pos);
+        return true;
     }
 
     private static boolean inArea(BlockPos p) {

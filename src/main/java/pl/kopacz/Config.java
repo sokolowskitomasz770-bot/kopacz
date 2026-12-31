@@ -11,6 +11,7 @@ public class Config {
     public boolean allBlocks = false, onlyArea = true, autoTool = true, saveTool = true,
             onlyVisible = true, rotate = true, topDown = true, stopFull = true,
             stopHurt = true, noUnderFeet = true, avoidLava = true;
+    public boolean autoWalk = true;
     public int delay = 2;
 
     private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("kopacz.json");
